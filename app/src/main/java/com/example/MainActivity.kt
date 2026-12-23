@@ -22,11 +22,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ManageSearch
+import androidx.compose.material.icons.automirrored.rounded.ManageSearch
 import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ManageSearch
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -300,7 +300,7 @@ fun ToolkitAppScaffold(
                                 icon = {
                                     Icon(
                                         imageVector = if (uiState.activeDestination == PrimaryDestination.DUMP_EXPLORER)
-                                            Icons.Rounded.ManageSearch else Icons.Outlined.ManageSearch,
+                                            Icons.AutoMirrored.Rounded.ManageSearch else Icons.AutoMirrored.Outlined.ManageSearch,
                                         contentDescription = stringResource(R.string.nav_explorer)
                                     )
                                 },
@@ -356,7 +356,7 @@ fun ToolkitAppScaffold(
                             icon = {
                                 Icon(
                                     imageVector = if (uiState.activeDestination == PrimaryDestination.DUMP_EXPLORER)
-                                        Icons.Rounded.ManageSearch else Icons.Outlined.ManageSearch,
+                                        Icons.AutoMirrored.Rounded.ManageSearch else Icons.AutoMirrored.Outlined.ManageSearch,
                                     contentDescription = stringResource(R.string.nav_explorer)
                                 )
                             },

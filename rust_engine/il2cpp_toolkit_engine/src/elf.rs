@@ -181,8 +181,13 @@ fn parse_build_id(r: &SafeReader<'_>, sections: &[ElfSection], segments: &[ElfSe
             }
             let name = r.read_cstr_bounded(name_start, namesz, 0);
             if name == "GNU" && ntype == 3 && descsz > 0 {
+                use std::fmt::Write;
                 let bytes = r.slice(desc_start, descsz, "build-id").ok()?;
-                return Some(bytes.iter().map(|b| format!("{b:02x}")).collect());
+                let mut hex = String::with_capacity(bytes.len() * 2);
+                for b in bytes {
+                    let _ = write!(&mut hex, "{b:02x}");
+                }
+                return Some(hex);
             }
             cur = desc_start.saturating_add(desc_pad);
         }
