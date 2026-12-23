@@ -1,0 +1,181 @@
+name: Android & Rust NDK Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Checkout source code
+        uses: actions/checkout@v4
+
+      - name: 2. Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: 3. Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: 4. Install Android NDK and platform API 37
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+          NDK_VER="27.2.12479018"
+          if [ ! -d "$SDK_ROOT/ndk/$NDK_VER" ]; then
+            sdkmanager --install "ndk;$NDK_VER" || true
+          fi
+          if [ -d "$SDK_ROOT/ndk/$NDK_VER" ]; then
+            NDK_PATH="$SDK_ROOT/ndk/$NDK_VER"
+          else
+            NDK_PATH="$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$NDK_PATH" ] || [ ! -d "$NDK_PATH" ]; then
+            echo "ERROR: No Android NDK installation found under $SDK_ROOT/ndk"
+            exit 1
+          fi
+          echo "Using Android NDK: $NDK_PATH"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_PATH" >> "$GITHUB_ENV"
+
+          sdkmanager --install "platforms;android-37.0" || sdkmanager --install "platforms;android-37" || true
+          sdkmanager --install "build-tools;37.0.0" || true
+          if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
+            ln -s "$SDK_ROOT/platforms/android-37.0" "$SDK_ROOT/platforms/android-37"
+          fi
+
+      - name: 5. Install Rust toolchain and Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          components: rustfmt,clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust_engine/il2cpp_toolkit_engine/target
+          key: ${{ runner.os }}-cargo-ndk-${{ hashFiles('rust_engine/il2cpp_toolkit_engine/Cargo.toml') }}
+
+      - name: Install cargo-ndk
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk
+          fi
+
+      - name: 6. Run Rust unit tests (host)
+        working-directory: rust_engine/il2cpp_toolkit_engine
+        run: cargo test --no-default-features --verbose
+
+      - name: 7. Cross-compile native Rust JNI libraries
+        working-directory: rust_engine/il2cpp_toolkit_engine
+        run: |
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -t x86_64 \
+            -o ../../app/src/main/jniLibs \
+            build --release
+
+      - name: 8. Verify generated native .so libraries
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            SO="app/src/main/jniLibs/$abi/libil2cpp_toolkit_engine.so"
+            test -f "$SO" || (echo "Missing $SO" && exit 1)
+            ls -lh "$SO"
+          done
+
+      - name: Prepare debug signing keystore for CI
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Grant Gradle execute permission
+        run: chmod +x gradlew
+
+      - name: 9. Run Android unit and Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: 10. Build Debug APK with JNI libraries
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: 11. Verify Debug APK existence, native libs, and SHA-256 checksum
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK" || (echo "Missing $APK" && exit 1)
+          unzip -l "$APK" | grep libil2cpp_toolkit_engine.so
+          sha256sum "$APK" | tee app-debug.apk.sha256
+          ls -lh "$APK"
+
+      - name: 12. Build Release APK (only when signing secrets are configured)
+        if: env.KEYSTORE_BASE64 != '' && env.STORE_PASSWORD != '' && env.KEY_PASSWORD != ''
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "$KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.jks"
+          export KEYSTORE_PATH="${RUNNER_TEMP}/release.jks"
+          ./gradlew :app:assembleRelease --stacktrace
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "$RELEASE_APK"
+          sha256sum "$RELEASE_APK" | tee app-release.apk.sha256
+          rm -f "${RUNNER_TEMP}/release.jks"
+
+      - name: 13. Upload APK, checksum, and native library artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: il2cpp-toolkit-debug-apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app-debug.apk.sha256
+          retention-days: 30
+
+      - name: Upload native .so libraries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: il2cpp-toolkit-native-libs
+          path: app/src/main/jniLibs/**/*.so
+          retention-days: 14
+
+      - name: Upload Release APK artifact (if built)
+        if: hashFiles('app/build/outputs/apk/release/app-release.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: il2cpp-toolkit-release-apk
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app-release.apk.sha256
+          retention-days: 30
